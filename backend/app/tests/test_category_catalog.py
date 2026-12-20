@@ -9,7 +9,8 @@ import pytest
 
 from app.api.v1.result_router import get_catalog
 from app.category_catalog import (
-    BY_ID, BY_KEY, CATEGORY_COLLECTION, CATEGORIES, DISCIPLINES, active_results, personal_records,
+    BY_ID, BY_KEY, CANONICAL_CATEGORIES, CATEGORY_COLLECTION, CATEGORIES, DISCIPLINES,
+    active_results, personal_records,
 )
 from app.extraction.metadata import category_discipline
 from app.services.category_normalization import competition_age, resolve_category
@@ -25,17 +26,17 @@ def resolve(name, discipline, birth_year=None, year=2026, **kwargs):
                             person(birth_year), **kwargs)
 
 
-def test_catalog_is_a_fixed_26_category_whitelist():
+def test_catalog_is_a_fixed_35_category_whitelist():
     assert set(DISCIPLINES) == {"100m", "60m"}
-    assert len(BY_ID) == len(BY_KEY) == len(CATEGORIES) == 26
+    assert len(BY_ID) == len(BY_KEY) == len(CATEGORIES) == 35
     assert Counter((c.discipline, c.type, c.age_system) for c in CATEGORIES) == {
-        ("100m", "individual", "age_group"): 8, ("100m", "individual", "general"): 2, ("100m", "team", "age_group"): 2,
-        ("60m", "individual", "age_group"): 10, ("60m", "individual", "general"): 4,
+        ("100m", "individual", "age_group"): 8, ("100m", "individual", "general"): 4, ("100m", "team", "age_group"): 2,
+        ("60m", "individual", "age_group"): 17, ("60m", "individual", "general"): 4,
     }
     for discipline, kind, intervals in (
-        ("100m", "individual", {(13, 14), (15, 16), (17, 18), (17, 100), (19, 100)}),
+        ("100m", "individual", {(13, 14), (13, 16), (15, 16), (17, 18), (17, 100), (19, 100)}),
         ("100m", "team", {(13, 18)}),
-        ("60m", "individual", {(0, 5), (6, 10), (10, 15), (7, 8), (9, 11), (12, 13), (14, 15)}),
+        ("60m", "individual", {(0, 5), (3, 6), (3, 7), (5, 6), (6, 10), (10, 15), (7, 8), (9, 11), (12, 13), (14, 15)}),
     ):
         for gender in ("male", "female"):
             assert {(c.min_age, c.max_age) for c in CATEGORIES
@@ -60,6 +61,21 @@ def test_combined_100m_follows_competition_year(age, key):
     decision = resolve("Dorost chlapci + muži", "100m", 2026 - age)
     assert decision.category.key == key
     assert decision.per_result
+
+
+def test_chomutov_official_combined_list_has_one_category_regardless_of_birth_year():
+    event = {"date": "2026-09-19", "source_url": "https://pozarnisporty.cz/races/1034"}
+    name = "10) Dorost dívky + ženy – 17 – 100 let"
+    for year in (None, 2008, 2000):
+        result = resolve_category(name, "100m", event, person(year))
+        assert result.category.key == "100m-women-17-100"
+        assert not result.per_result
+
+
+def test_explicit_preparatory_5_6_group_keeps_separate_category():
+    for year in (None, 2020, 2021):
+        assert resolve("Přípravka dívky 5-6", "60m", year).category.key == "60m-girls-preparatory-5-6"
+    assert resolve("Přípravka dívky 5-6", "60m", 2022).status == "review"
 
 
 @pytest.mark.parametrize(("name", "age", "key"), [
@@ -94,7 +110,7 @@ def test_year_boundary_and_insufficient_evidence():
         ("Střední dorost", "100m", 16),
     ):
         assert resolve(name, discipline, 2026 - age if age else None).status == "review"
-    assert resolve("Ženy", "vez").status == "unsupported"
+    assert resolve("Ženy", "pu").status == "unsupported"
     assert resolve("Ženy", None).status == "review"
     assert category_discipline("Muži", "800m", "100 m s překážkami") is None
 
@@ -128,9 +144,9 @@ def test_personal_records_use_official_valid_individual_times_and_cross_age_grou
     ])
     assert records == {"100m": 16.85, "60m": 12.43}
     offered = asyncio.run(get_catalog("60m"))
-    assert len(offered["categories"]) == 14
+    assert len(offered["categories"]) == 21
     assert {cat.discipline for cat in offered["categories"]} == {"60m"}
-    assert len(active_results(discipline="100m", individual=True)["category"]["$in"]) == 10
+    assert len(active_results(discipline="100m", individual=True)["category"]["$in"]) == 12
 
 
 def fixture_snapshot():
@@ -138,7 +154,7 @@ def fixture_snapshot():
     docs = {name: {} for name in migration.READ_COLLECTIONS}
     docs["categories"] = {
         category: {"_id": category, "name": "Muži a starší dorostenci", "discipline": "100m"},
-        tower: {"_id": tower, "name": "Muži", "discipline": "vez"},
+        tower: {"_id": tower, "name": "Muži", "discipline": "pu"},
         unknown: {"_id": unknown, "name": "Mladší dívky 6–8 let", "discipline": "60m"},
     }
     docs["competitions"][competition] = {"_id": competition, "name": "Pohár", "categories": [category, tower],
@@ -153,6 +169,33 @@ def fixture_snapshot():
             "final_time": 19.56, "final_time_status": "valid",
         }
     return docs
+
+
+def test_archived_tower_gets_its_own_canonical_category():
+    assert resolve("Střední dorostenky", "Věž", 2010).category.key == "vez-girls-15-16"
+    assert resolve("Střední dorostenky", "vez", 2008).reason == "outside_canonical_age_range"
+    assert resolve("Dorostenky", "vez", 2010).reason == "unverified_tower_category"
+    tower = resolve("Ženy", "vez", 2000).category
+    assert tower.id != BY_KEY["100m-women"].id
+    snapshot = {name: {} for name in migration.READ_COLLECTIONS}
+    competition, identifier = ObjectId(), ObjectId()
+    snapshot["competitions"][competition] = {"_id": competition, "date": datetime(2026, 6, 1)}
+    original = {
+        "_id": identifier, "competition": competition, "category": None, "discipline": None,
+        "source_category": {"name": "Ženy", "discipline": "vez"}, "imported_athlete": person(2000),
+        "classification_status": "unsupported", "classification_reason": "unsupported_discipline",
+        "final_time": 8.6, "final_time_status": "valid", "rank": 3,
+    }
+    snapshot["results"][identifier] = original
+    _, changes = migration.build_plan(snapshot)
+    assert changes["results"][identifier] == {
+        "category": tower.id, "discipline": "vez", "result_type": "individual",
+        "classification_status": "active", "classification_reason": None,
+    }
+    assert tower.id not in BY_ID
+    snapshot[CATEGORY_COLLECTION] = {category.id: category.document() for category in CANONICAL_CATEGORIES}
+    snapshot["results"][identifier] = {**original, **changes["results"][identifier]}
+    assert migration.build_plan(snapshot)[1]["results"] == {}
 
 
 def test_dry_run_only_reads_and_migration_preserves_official_result_and_references():
@@ -173,13 +216,13 @@ def test_dry_run_only_reads_and_migration_preserves_official_result_and_referenc
     assert report["counts"]["active"] == 2
     assert report["counts"]["review"] == 0
     assert report["counts"]["historical_60m"] == 1
-    assert report["counts"]["unsupported_by_discipline"] == {"vez": 1}
+    assert report["counts"]["unsupported_by_discipline"] == {"pu": 1}
     assert report["counts"]["reference_issues"] == 0
     assert report["counts"]["results_before"] == report["counts"]["results_after"] == 4
     assert report["plan_sha256"] == migration.build_plan(snapshot)[0]["plan_sha256"]
 
     applied = deepcopy(snapshot)
-    applied[CATEGORY_COLLECTION] = {c.id: c.document() for c in CATEGORIES}
+    applied[CATEGORY_COLLECTION] = {c.id: c.document() for c in CANONICAL_CATEGORIES}
     for name, pending in changes.items():
         for identifier, fields in pending.items():
             applied[name][identifier].update(fields)
@@ -229,3 +272,77 @@ def test_personal_record_requires_identity_for_incomplete_imported_names():
                 "imported_athlete": {"first_name": "", "last_name": " "}}
     assert personal_records([nameless])["100m"] is None
     assert personal_records([{**nameless, "match_reason": "manual_admin_assignment"}])["100m"] == 15
+
+
+def test_original_unsplit_youth_standings_use_verified_event_rules_without_birth_year():
+    event = {"name": "Bukovické stovky a štafety", "date": datetime(2024, 5, 26)}
+    decision = resolve_category("Dorostenky", "100m", event, person(None))
+    assert decision.category.key == "100m-girls-13-16"
+    assert decision.evidence["kind"] == "organizer_category"
+    unknown_event = {**event, "date": datetime(2025, 5, 26)}
+    assert resolve_category("Dorostenky", "100m", unknown_event, person(None)).category is None
+
+
+def test_preparatory_3_to_7_requires_an_explicit_label_or_documented_race():
+    event = {"date": "2025-07-26", "source_url": "https://pozarnisporty.cz/races/695"}
+    five_year_old = person(2020)
+    grouped = resolve_category("přípravka dívky", "60m", event, five_year_old)
+    assert grouped.category == BY_KEY["60m-girls-preparatory-3-7"]
+    assert grouped.evidence["url"] == "https://pozarnisporty.cz/races/695"
+    assert resolve_category("Přípravka chlapci 3–7 let", "60m", event, person(2018)).category == (
+        BY_KEY["60m-boys-preparatory-3-7"]
+    )
+    assert resolve_category("přípravka dívky", "60m", event, person(2017)).reason == "outside_canonical_age_range"
+    different_date = {**event, "date": "2025-07-27"}
+    assert resolve_category("přípravka dívky", "60m", different_date, five_year_old).category == (
+        BY_KEY["60m-girls-preparatory"]
+    )
+
+
+def test_beloves_2022_uses_one_published_individual_group_for_ages_13_to_16():
+    event = {"name": "Běloveský kilo", "place": "Náchod - Hamra", "date": "2022-06-05"}
+    grouped = resolve_category("Dorostenci", "100m", event, person(None))
+    assert grouped.category == BY_KEY["100m-boys-13-16"]
+    assert "310/Belovesky" in grouped.evidence["url"]
+    assert resolve_category("Dorostenky", "100m", event, person(2006)).category == BY_KEY["100m-girls-13-16"]
+    assert resolve_category("Dorostenky", "100m", event, person(2005)).reason == "outside_canonical_age_range"
+    previous_event = {**event, "date": "2019-06-02"}
+    assert resolve_category("Dorostenci", "100m", previous_event, person(None)).category is None
+
+
+@pytest.mark.parametrize(("number", "date", "caption", "category"), [
+    ("224", "2023-04-22", "Muži - věk: 17 - 100", "100m-men-17-100"),
+    ("227", "2023-09-30", "Dorost dívky + ženy nad 17 let", "100m-women-17-100"),
+    ("370", "2024-09-28", "Dorost chlapci", "100m-boys-13-16"),
+    ("658", "2025-09-27", "Dorost dívky", "100m-girls-13-16"),
+    ("1032", "2026-05-09", "9) dorost dívky – 13 – 16 let", "100m-girls-13-16"),
+])
+def test_stimax_uses_the_published_combined_category(number, date, caption, category):
+    event = {"source_url": f"https://pozarnisporty.cz/races/{number}", "date": date}
+    result = resolve_category(caption, "100m", event, person(None))
+    assert result.category == BY_KEY[category]
+    assert result.evidence["kind"] == "organizer_category"
+    assert resolve_category(caption, "100m", {**event, "date": None}, person(None)).category is None
+
+
+@pytest.mark.parametrize(("number", "date", "caption", "key"), [
+    ("926", "2026-05-08", "přípravka", "60m-mixed-preparatory-3-6"),
+    ("1143", "2026-08-16", "přípravka", "60m-mixed-preparatory-3-6"),
+    ("848", "2026-08-08", "chlapci - věk: 3 - 6", "60m-boys-preparatory-3-6"),
+    ("1180", "2026-09-20", "přípravka dívky", "60m-girls-preparatory-3-6"),
+    ("721", "2025-05-25", "přípravka - dívky - 5 a 6 let", "60m-girls-preparatory-5-6"),
+])
+def test_preparatory_uses_the_separate_published_standings(number, date, caption, key):
+    event = {"source_url": f"https://pozarnisporty.cz/races/{number}", "date": date}
+    result = resolve_category(caption, "60m", event, person(None))
+    assert result.category == BY_KEY[key]
+    assert result.evidence["url"] == event["source_url"]
+    assert resolve_category(caption, "60m", event, person(2017)).reason == "outside_canonical_age_range"
+
+
+def test_mixed_preparatory_category_is_exposed_by_the_catalog():
+    offered = asyncio.run(get_catalog("60m"))["categories"]
+    mixed = [category for category in offered if category.gender == "mixed"]
+    assert [(category.key, category.min_age, category.max_age) for category in mixed] == [
+        ("60m-mixed-preparatory-3-6", 3, 6),
+    ]

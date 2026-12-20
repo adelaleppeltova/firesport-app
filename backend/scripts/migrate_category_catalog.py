@@ -12,7 +12,9 @@ from bson import json_util
 from pymongo import MongoClient, WriteConcern
 
 from app.models.result import TimeAttempt
-from app.category_catalog import BY_ID, CATEGORIES, CATEGORY_COLLECTION, supplemental_record_exclusion
+from app.category_catalog import (
+    BY_ID, CANONICAL_BY_ID, CANONICAL_CATEGORIES, CATEGORY_COLLECTION, supplemental_record_exclusion,
+)
 from app.services.category_normalization import group_metadata, label_key, resolve_category, source_performance_issue
 from app.services.data_import import DataImporter
 from app.services.category_source_rules import team_member_source
@@ -21,7 +23,7 @@ from scripts.category_identity_evidence import BirthYearEvidence
 
 INPUT_COLLECTIONS = ("categories", "competitions", "athletes", "results")
 READ_COLLECTIONS = (*INPUT_COLLECTIONS, CATEGORY_COLLECTION)
-VERSION = 4
+VERSION = 5
 
 
 def fingerprint(value) -> str:
@@ -284,8 +286,11 @@ def validate_standings_references(results, competitions, catalog):
     for event, competition in competitions.items():
         for team in competition.get("team_results") or []:
             category = BY_ID.get(team.get("category"))
+            number = team.get("source_number")
             if (category is None or category.type != "team" or category.id not in catalog
-                    or team["_id"] in teams or team["_id"] != team_entry_id(event, category.id, team["source_number"])):
+                    or (number is None and not label_key(team.get("name")))
+                    or team["_id"] in teams
+                    or team["_id"] != team_entry_id(event, category.id, number, team.get("name"))):
                 raise ValueError("Neplatný odkaz týmového výsledku.")
             teams[team["_id"]] = event, category.id
     for row in results.values():
@@ -321,11 +326,30 @@ def verified_individual_rows(db, evidence):
     return verified
 
 
+def classify_archived_tower(row, competition):
+    source = row.get("source_category") or {}
+    if (source.get("discipline") != "vez" or row.get("classification_status") != "unsupported"
+            or row.get("classification_reason") != "unsupported_discipline" or row.get("discipline") is not None
+            or not competition or source_performance_issue(row)):
+        return None
+    resolution = resolve_category(
+        source.get("name") or "", "vez", competition, row.get("imported_athlete") or {},
+        team=row.get("imported_team") or row.get("team"),
+    )
+    category = resolution.category
+    if category is None:
+        return None
+    return {
+        "category": category.id, "discipline": category.discipline, "result_type": category.type,
+        "classification_status": resolution.status, "classification_reason": None,
+    }
+
+
 def build_plan(
     db: dict, evidence: dict | None = None, *, team_evidence: dict | None = None,
     individual_evidence: dict | None = None,
 ) -> tuple[dict, dict]:
-    expected = {category.id: category.document() for category in CATEGORIES}
+    expected = {category.id: category.document() for category in CANONICAL_CATEGORIES}
     for category_id, document in db[CATEGORY_COLLECTION].items():
         if expected.get(category_id) != document:
             raise ValueError(f"Konflikt kanonického dokumentu {category_id}.")
@@ -360,7 +384,12 @@ def build_plan(
             changes[identifier] = decisions[identifier]
         else:
             validate_classification(row, db[CATEGORY_COLLECTION])
-            decisions[identifier] = row
+            tower = classify_archived_tower(row, db["competitions"].get(row.get("competition")))
+            if tower:
+                decisions[identifier] = {**row, **tower}
+                changes[identifier] = tower
+            else:
+                decisions[identifier] = row
 
     team_updates = attach_team_standings(db, changes, team_evidence)
     candidates = duplicate_candidates(db, decisions)
@@ -391,11 +420,12 @@ def build_plan(
             continue
         for identifier in identifiers:
             if identifier in changes and changes[identifier]["classification_status"] in {"active", HISTORICAL, TEAM_MEMBER}:
-                changes[identifier].update(
-                    category=None, result_type=None, classification_status="review",
-                    team_entry_id=None,
-                    classification_reason="possible_duplicate_official_row",
-                )
+                decision = {
+                    "category": None, "result_type": None, "classification_status": "review",
+                    "team_entry_id": None, "classification_reason": "possible_duplicate_official_row",
+                }
+                changes[identifier].update(decision)
+                decisions[identifier].update(decision)
     for identifier, decision in decisions.items():
         if decision["classification_status"] == "duplicate":
             original = decisions.get(decision.get("duplicate_of"))
@@ -459,7 +489,8 @@ def build_plan(
     for legacy in sorted_values(db["categories"]):
         rows = legacy_rows[legacy["_id"]]
         outcomes = [decisions[row["_id"]] for row in rows]
-        targets = Counter(BY_ID[item["category"]].key for item in outcomes if item["classification_status"] == "active")
+        targets = Counter(CANONICAL_BY_ID[item["category"]].key for item in outcomes
+                          if item["classification_status"] == "active")
         issues = Counter(item.get("classification_reason") for item in outcomes if item.get("classification_reason"))
         individual = sum(row["_id"] in individual_checks for row in rows)
         sample = resolve_category(legacy.get("name", ""), legacy.get("discipline"), {}, {})
@@ -515,7 +546,7 @@ def build_plan(
     report = {
         "plan_sha256": plan_hash, "migration_version": VERSION, "personal_record_audit": record_audit,
         "counts": {
-            "input_categories": len(db["categories"]), "expected_canonical_categories": len(CATEGORIES),
+            "input_categories": len(db["categories"]), "expected_canonical_categories": len(CANONICAL_CATEGORIES),
             "results_before": len(decisions), "results_after": len(decisions),
             "affected_competitions": len({db["results"][key].get("competition") for key in changes} - {None}),
             "affected_athletes": len({db["results"][key].get("athlete") for key in changes} - {None}),
@@ -583,7 +614,7 @@ def build_plan(
 
 
 def validate_classification(row, catalog):
-    category = BY_ID.get(row.get("category"))
+    category = CANONICAL_BY_ID.get(row.get("category"))
     status = row["classification_status"]
     if status != "duplicate" and row.get("duplicate_of") is not None:
         raise ValueError(f"Výsledek {row['_id']} současně odkazuje na duplicitní kopii.")
@@ -605,7 +636,7 @@ def validate_classification(row, catalog):
 
 
 def install_catalog(db):
-    expected = [category.document() for category in CATEGORIES]
+    expected = [category.document() for category in CANONICAL_CATEGORIES]
     validator = {"$or": [{"$and": [
         {"$jsonSchema": {
             "bsonType": "object", "required": list(document), "additionalProperties": False,
@@ -627,7 +658,7 @@ def install_catalog(db):
 
 
 def assert_compatible_snapshot(current, original, updates):
-    expected_catalog = {category.id: category.document() for category in CATEGORIES}
+    expected_catalog = {category.id: category.document() for category in CANONICAL_CATEGORIES}
     if any(expected_catalog.get(key) != doc for key, doc in current[CATEGORY_COLLECTION].items()):
         raise ValueError("Neočekávané dokumenty v kanonickém katalogu.")
     for name in INPUT_COLLECTIONS:

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.category_catalog import CATEGORIES
+from app.category_catalog import CANONICAL_CATEGORIES
 from app.models.result import MatchStatus
 from app.services import data_import
 
@@ -50,7 +50,7 @@ def import_collections(monkeypatch):
                          insert_one=AsyncMock(side_effect=insert), documents=documents)
 
     collections = {name: collection() for name in ("competitions", "categories", "results", "athletes")}
-    collections["categories"].documents.update({category.id: category.document() for category in CATEGORIES})
+    collections["categories"].documents.update({category.id: category.document() for category in CANONICAL_CATEGORIES})
     for name, mock in collections.items():
         monkeypatch.setattr(data_import, f"{name}_collection", mock)
     return collections
@@ -322,7 +322,7 @@ def test_import_uses_shared_categories_and_preserves_historical_and_unsupported_
     categories = race["competition"]["categories"]
     categories[0]["name"] = "MUZI – věk: 19–100"
     categories.append({
-        "name": "Ženy", "discipline": "vez",
+        "name": "Ženy", "discipline": "pu",
         "results": [{"first_name": "Jana", "last_name": "Testová", "rank": 3, "final_time": 8.6}],
     })
     categories.append({

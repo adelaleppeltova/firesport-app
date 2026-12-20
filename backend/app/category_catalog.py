@@ -8,6 +8,7 @@ from bson import ObjectId
 from app.person_names import missing_name
 
 Discipline = Literal["100m", "60m"]
+CanonicalDiscipline = Literal["100m", "60m", "vez"]
 DISCIPLINES: dict[Discipline, str] = {
     "100m": "Běh na 100 m s překážkami",
     "60m": "Běh na 60 m s překážkami",
@@ -25,8 +26,8 @@ VALID_FINAL_TIME_FILTER = {
 class Category:
     key: str
     name: str
-    discipline: Discipline
-    gender: Literal["male", "female"]
+    discipline: CanonicalDiscipline
+    gender: Literal["male", "female", "mixed"]
     min_age: int
     max_age: int
     type: Literal["individual", "team"] = "individual"
@@ -51,10 +52,19 @@ CATEGORIES = (
     Category("100m-girls-13-14", "Mladší dorostenky", "100m", "female", 13, 14),
     Category("100m-men-17-100", "Muži a starší dorostenci", "100m", "male", 17, 100, age_system="general"),
     Category("100m-women-17-100", "Ženy a starší dorostenky", "100m", "female", 17, 100, age_system="general"),
+    Category("100m-boys-13-16", "Mladší a střední dorostenci", "100m", "male", 13, 16, age_system="general"),
+    Category("100m-girls-13-16", "Mladší a střední dorostenky", "100m", "female", 13, 16, age_system="general"),
     Category("100m-boys-team", "Dorostenci - družstvo", "100m", "male", 13, 18, "team"),
     Category("100m-girls-team", "Dorostenky - družstvo", "100m", "female", 13, 18, "team"),
     Category("60m-boys-preparatory", "Přípravka chlapci", "60m", "male", 0, 5),
     Category("60m-girls-preparatory", "Přípravka dívky", "60m", "female", 0, 5),
+    Category("60m-boys-preparatory-3-7", "Přípravka chlapci 3–7 let", "60m", "male", 3, 7),
+    Category("60m-girls-preparatory-3-7", "Přípravka dívky 3–7 let", "60m", "female", 3, 7),
+    Category("60m-boys-preparatory-3-6", "Přípravka chlapci 3–6 let", "60m", "male", 3, 6),
+    Category("60m-girls-preparatory-3-6", "Přípravka dívky 3–6 let", "60m", "female", 3, 6),
+    Category("60m-mixed-preparatory-3-6", "Přípravka smíšená 3–6 let", "60m", "mixed", 3, 6),
+    Category("60m-boys-preparatory-5-6", "Přípravka chlapci 5–6", "60m", "male", 5, 6),
+    Category("60m-girls-preparatory-5-6", "Přípravka dívky 5–6", "60m", "female", 5, 6),
     Category("60m-girls-younger", "Mladší dívky", "60m", "female", 6, 10, age_system="general"),
     Category("60m-boys-younger", "Mladší chlapci", "60m", "male", 6, 10, age_system="general"),
     Category("60m-girls-older", "Starší dívky", "60m", "female", 10, 15, age_system="general"),
@@ -70,6 +80,15 @@ CATEGORIES = (
 )
 BY_ID = {category.id: category for category in CATEGORIES}
 BY_KEY = {category.key: category for category in CATEGORIES}
+TOWER_CATEGORIES = tuple(
+    Category(f"vez-{category.key.removeprefix('100m-')}", category.name, "vez",
+             category.gender, category.min_age, category.max_age)
+    for category in CATEGORIES
+    if category.discipline == "100m" and category.type == "individual"
+    and category.age_system == "age_group" and category.key != "100m-men"
+)
+CANONICAL_CATEGORIES = (*CATEGORIES, *TOWER_CATEGORIES)
+CANONICAL_BY_ID = {category.id: category for category in CANONICAL_CATEGORIES}
 
 
 def active_results(*, discipline: Discipline | None = None, individual: bool = False) -> dict:

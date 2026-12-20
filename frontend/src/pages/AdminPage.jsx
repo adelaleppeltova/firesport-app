@@ -64,7 +64,7 @@ const categoryReviewReasons = {
 
 function formatImportedLabel(item) {
   const imported = item.imported_athlete;
-  return `${imported.first_name || "—"} / ${imported.last_name || "—"}`;
+  return [imported.first_name, imported.last_name].filter(Boolean).join(" ") || "—";
 }
 
 function SourceNameDetails({ item }) {
@@ -545,7 +545,7 @@ export default function AdminPage() {
                         <SourceNameDetails item={item} />
                       )}
                       {item.source_url?.startsWith("https://") && (
-                        <a href={item.source_url}>Zdroje výsledku</a>
+                        <div><a href={item.source_url}>Zdroje výsledku</a></div>
                       )}
                       <div className="admin-review-table__meta">
                         {item.date

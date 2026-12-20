@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 
-from app.category_catalog import CATEGORY_COLLECTION, CATEGORIES
+from app.category_catalog import CANONICAL_CATEGORIES, CATEGORY_COLLECTION
 from app.db.database import db
 from app.extraction.metadata import TEAM_TABLE_NOTE
 from app.extraction.times import final_attempt_issue
@@ -244,8 +244,8 @@ class DataImporter:
         return await self._import_competition(comp_data, source_url=source_url)
 
     async def _verify_catalog(self) -> None:
-        documents = await categories_collection.find({}).to_list(length=len(CATEGORIES) + 1)
-        expected = {category.id: category.document() for category in CATEGORIES}
+        documents = await categories_collection.find({}).to_list(length=len(CANONICAL_CATEGORIES) + 1)
+        expected = {category.id: category.document() for category in CANONICAL_CATEGORIES}
         if {document["_id"]: document for document in documents} != expected:
             raise ValueError("Chybí úplný kanonický katalog. Nejprve inicializujte nebo migrujte databázi.")
         if await results_collection.find_one({"classification_status": {"$exists": False}}, {"_id": 1}):

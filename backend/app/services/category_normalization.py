@@ -3,9 +3,13 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from app.category_catalog import CATEGORIES, DISCIPLINES, FINAL_TIME_SENTINELS, Category, Discipline
+from app.category_catalog import (
+    CANONICAL_CATEGORIES, CATEGORIES, DISCIPLINES, FINAL_TIME_SENTINELS, CanonicalDiscipline, Category,
+)
 from app.extraction.metadata import norm
-from app.services.category_source_rules import organizer_label, team_member_source
+from app.services.category_source_rules import (
+    beloves_2022_category, legacy_preparatory_label, organizer_label, published_combined_category, team_member_source,
+)
 
 def label_key(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", norm(value)).strip()
@@ -13,12 +17,14 @@ def label_key(value: str | None) -> str:
 
 DISCIPLINE_KEYS = {label_key(value): key for key, value in DISCIPLINES.items()}
 AGE_RANGE = r"\b(\d{1,3})\s*(?:[-–—−]|a\b|do\b)\s*(\d{1,3})\b"
-CANONICAL_NAME = {(c.discipline, label_key(c.name)): c for c in CATEGORIES}
+CANONICAL_NAME = {(c.discipline, label_key(c.name)): c for c in CANONICAL_CATEGORIES}
 PROGRESSION = re.compile(r"\bmcr\b|\bmistrovstvi ceske republiky\b|\b(?:krajske|okresni|okrskove) kolo\b")
 
 
-def source_discipline(value: str | None) -> Discipline | None:
+def source_discipline(value: str | None) -> CanonicalDiscipline | None:
     key = label_key(value)
+    if key in {"vez", "vystup na vez"}:
+        return "vez"
     compact = key.replace(" ", "")
     if compact in DISCIPLINES:
         return compact
@@ -55,7 +61,7 @@ def group_metadata(name, discipline, *, legacy_id=None, affiliation=None, source
 
 @dataclass(frozen=True)
 class Resolution:
-    discipline: Discipline | None
+    discipline: CanonicalDiscipline | None
     category: Category | None = None
     reason: str | None = None
     per_result: bool = False
@@ -102,9 +108,13 @@ def resolve_category(
             return Resolution(original.discipline, reason="team_member_result_requires_separate_treatment",
                               evidence={"kind": "team_member_standing", "url": team_source},
                               per_result=original.per_result)
-    if original.category:
+    published = (
+        legacy_preparatory_label(key, competition) if original.discipline == "60m"
+        else beloves_2022_category(key, competition) or published_combined_category(key, original.discipline, competition)
+    )
+    if original.category and published is None:
         return original
-    verified = organizer_label(key, original.discipline, competition)
+    verified = published or organizer_label(key, original.discipline, competition)
     if verified is None:
         return original
     official_label, source_url = verified
@@ -150,8 +160,13 @@ def _resolve_category(
     if rosterless_team and not verified_individual_row:
         return Resolution(discipline, reason="unverified_team_or_progression")
 
+    if discipline == "vez":
+        if direct:
+            return _validated(direct, age, person, competition)
+        return Resolution(discipline, reason="unverified_tower_category")
+
     if discipline == "60m":
-        if direct and key in {"pripravka chlapci", "pripravka divky"}:
+        if direct and key.startswith("pripravka "):
             return _validated(direct, age, person, competition)
         # Explicit subdivisions and conflicting age intervals never become general groups.
         key = key.replace("stasi ", "starsi ")
